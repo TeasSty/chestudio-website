@@ -1,0 +1,74 @@
+name: Publish CheStudio demo
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: chestudio-pages
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import the initial reviewed source bundle once
+        if: hashFiles('chestudio-import.zip') != ''
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          root_files = {'.nojekyll','AGENTS.md','CHANGELOG.md','DESIGN.md','README.md','app.js','content.js','favicon.svg','index.html','robots.txt','styles.css'}
+          with ZipFile('chestudio-import.zip') as archive:
+              members = [x for x in archive.infolist() if not x.is_dir()]
+              assert len(members) <= 64 and sum(x.file_size for x in members) < 20_000_000
+              paths = []
+              for item in members:
+                  parts = PurePosixPath(item.filename).parts
+                  assert len(parts) >= 2 and parts[0] == 'CheStudio' and '..' not in parts and '\\' not in item.filename
+                  rel = Path(*parts[1:]); paths.append(rel)
+                  assert (len(rel.parts) == 1 and rel.name in root_files) or rel.parts[0] in ('assets','tests')
+                  assert all(not part.startswith('.') for part in rel.parts) or rel == Path('.nojekyll')
+                  assert not rel.exists()
+                  rel.parent.mkdir(exist_ok=True, parents=True)
+                  rel.write_bytes(archive.read(item))
+              assert set(root_files).issubset({str(p) for p in paths})
+          PY
+          git rm -- chestudio-import.zip
+          git add -- .nojekyll AGENTS.md CHANGELOG.md DESIGN.md README.md app.js content.js favicon.svg index.html robots.txt styles.css assets tests
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Import reviewed CheStudio website sources'
+          git push origin HEAD:main
+      - name: Build only the public static site
+        run: |
+          mkdir -p public-site
+          cp -a index.html styles.css app.js content.js favicon.svg robots.txt .nojekyll assets public-site/
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('public-site/index.html')
+          t = p.read_text()
+          url = 'https://teassty.github.io/chestudio-website/'
+          t = t.replace('content="./assets/social.jpg"', 'content="' + url + 'assets/social.jpg"')
+          t = t.replace('</head>', '  <meta property="og:url" content="' + url + '">\n</head>')
+          p.write_text(t)
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public-site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
